@@ -1,0 +1,4 @@
+db.txt
+*.json
+__pycache__/
+*.pyc
