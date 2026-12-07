@@ -1,0 +1,68 @@
+name: Avisos WhatsApp MDM
+
+on:
+  schedule:
+    - cron: "0 17 * * *"            # 11:00 CDMX: todos los avisos del calendario
+    - cron: "*/15 14-23 * * *"      # cada 15 min de 8:00 a 17:45 CDMX: solo bienvenidas (día 0)
+    - cron: "*/15 0-2 * * *"        # cada 15 min de 18:00 a 20:45 CDMX: solo bienvenidas (día 0)
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "prueba (no envía) o envio"
+        default: "prueba"
+      solo_a:
+        description: "opcional: mandar solo a este número (52XXXXXXXXXX)"
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency: avisos
+
+jobs:
+  avisos:
+    # Nunca corre si el repo es público (el registro tiene teléfonos parciales)
+    if: github.event.repository.private == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      # Conexión segura a Cloud SQL sin abrir la base a internet:
+      # Cloud SQL Auth Proxy con la cuenta de servicio avisos-mdm (solo rol Cloud SQL Client)
+      - name: Abrir túnel a Cloud SQL
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          printf '%s' "$GCP_SA_KEY" > "$RUNNER_TEMP/sa.json"
+          curl -sSfL -o cloud-sql-proxy https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.14.1/cloud-sql-proxy.linux.amd64
+          chmod +x cloud-sql-proxy
+          ./cloud-sql-proxy --credentials-file "$RUNNER_TEMP/sa.json" --port 3306 \
+            webee-416822:us-central1:webeedatabase > "$RUNNER_TEMP/proxy.log" 2>&1 &
+          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/3306) 2>/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/proxy.log"; exit 1
+      - name: Mandar avisos
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_TZ: ${{ vars.DB_TZ || 'UTC' }}
+          WA_TOKEN: ${{ secrets.WA_TOKEN }}
+          WA_PHONE_ID: ${{ vars.WA_PHONE_ID }}
+          MODO: ${{ github.event.inputs.modo || vars.MODO || 'prueba' }}
+          SOLO_A: ${{ github.event.inputs.solo_a }}
+          SHEET_ID: ${{ vars.SHEET_ID }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
+          SOLO_DIAS: ${{ (github.event_name == 'schedule' && github.event.schedule != '0 17 * * *') && '0' || '' }}
+        run: python avisos.py
+      - name: Guardar registro de enviados
+        if: always()
+        run: |
+          git config user.name "avisos-bot"
+          git config user.email "avisos-bot@users.noreply.github.com"
+          git add enviados.csv 2>/dev/null || exit 0
+          git diff --cached --quiet || git commit -m "Registro de avisos $(date -u +%F)" && git push
