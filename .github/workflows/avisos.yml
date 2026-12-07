@@ -22,7 +22,8 @@ concurrency: avisos
 jobs:
   avisos:
     # Nunca corre si el repo es público (el registro tiene teléfonos parciales)
-    if: github.event.repository.private == true
+    # Excepción: una corrida manual en modo "prueba" sí corre (solo muestra cantidades, no envía ni registra)
+    if: github.event.repository.private == true || (github.event_name == 'workflow_dispatch' && github.event.inputs.modo == 'prueba')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
